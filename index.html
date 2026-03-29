@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Math Ace: 戰機方程式</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #0b0c10;
+            color: #66fcf1;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #game-container {
+            position: relative;
+            box-shadow: 0 0 20px rgba(102, 252, 241, 0.5);
+            border: 2px solid #45a29e;
+            border-radius: 10px;
+        }
+        canvas {
+            display: block;
+            border-radius: 8px;
+        }
+        #ui-layer {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+        .hud {
+            padding: 15px;
+            display: flex;
+            justify-content: space-between;
+            font-size: 20px;
+            font-weight: bold;
+            text-shadow: 2px 2px 4px #000;
+        }
+        #math-panel {
+            background: rgba(11, 12, 16, 0.85);
+            padding: 15px;
+            text-align: center;
+            border-top: 2px solid #45a29e;
+            border-bottom-left-radius: 8px;
+            border-bottom-right-radius: 8px;
+        }
+        #question { font-size: 28px; font-weight: bold; margin-bottom: 5px; color: #fff; }
+        #input-display { font-size: 24px; color: #f2a900; min-height: 35px; }
+        .overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0, 0, 0, 0.8);
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            pointer-events: auto;
+        }
+        button {
+            margin-top: 20px; padding: 10px 30px; font-size: 20px;
+            background: #45a29e; color: #fff; border: none; border-radius: 5px;
+            cursor: pointer; transition: 0.3s;
+        }
+        button:hover { background: #66fcf1; color: #000; }
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas" width="500" height="700"></canvas>
+    <div id="ui-layer">
+        <div class="hud">
+            <span id="level-display">Level: 1</span>
+            <span id="hp-display" style="color: #ff4c4c;">Boss HP: ♥♥♥</span>
+        </div>
+        <div id="math-panel">
+            <div id="question">15 + 7 = ?</div>
+            <div id="input-display">輸入答案...</div>
+        </div>
+    </div>
+    
+    <div id="start-screen" class="overlay">
+        <h1 style="color: #66fcf1; font-size: 36px; margin-bottom: 10px;">Math Ace: 戰機方程式</h1>
+        <p>滑鼠/WASD控制閃避 | 鍵盤輸入數字答題 | Enter發射</p>
+        <p style="color: #ff4c4c;">答錯會觸發敵軍彈幕懲罰！</p>
+        <button onclick="startGame()">開始出擊</button>
+    </div>
+
+    <div id="game-over-screen" class="overlay hidden">
+        <h1 id="end-title" style="font-size: 40px;">GAME OVER</h1>
+        <p id="end-desc">戰機被擊毀了...</p>
+        <button onclick="resetGame()">重新挑戰</button>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    // 遊戲狀態與變數
+    let state = 'START';
+    let level = 1;
+    let keys = {};
+    let currentInput = "";
+    let currentQuestion = { q: "", a: 0 };
+    let animationId;
+    
+    // 實體設定
+    let player = { x: 250, y: 550, size: 15, speed: 4 }; 
+    let boss = { x: 250, y: 100, size: 40, hp: 3, maxHp: 3, dx: 1.5 }; 
+    let bullets = [];
+    let lasers = [];
+    let particles = [];
+    let stars = [];
+
+    // 初始化星空背景
+    for(let i=0; i<50; i++) {
+        stars.push({ x: Math.random()*canvas.width, y: Math.random()*canvas.height, speed: Math.random()*2+1 });
+    }
+
+    // 事件監聽
+    window.addEventListener('keydown', (e) => {
+        keys[e.key] = true;
+        if (state !== 'PLAYING') return;
+        
+        if (e.key >= '0' && e.key <= '9') {
+            currentInput += e.key;
+        } else if (e.key === 'Backspace') {
+            currentInput = currentInput.slice(0, -1);
+        } else if (e.key === 'Enter') {
+            checkAnswer();
+        }
+        updateInputDisplay();
+    });
+    window.addEventListener('keyup', (e) => keys[e.key] = false);
+    
+    // 滑鼠控制
+    canvas.addEventListener('mousemove', (e) => {
+        if (state !== 'PLAYING') return;
+        let rect = canvas.getBoundingClientRect();
+        player.x = e.clientX - rect.left;
+    });
+
+    // 產生數學題目
+    function generateQuestion() {
+        let num1, num2, op;
+        if (level === 1) { 
+            num1 = Math.floor(Math.random() * 30) + 1;
+            num2 = Math.floor(Math.random() * 30) + 1;
+            op = Math.random() > 0.5 ? '+' : '-';
+            if (op === '-' && num1 < num2) [num1, num2] = [num2, num1];
+            currentQuestion.a = op === '+' ? num1 + num2 : num1 - num2;
+        } else if (level === 2) { 
+            num1 = Math.floor(Math.random() * 11) + 2;
+            num2 = Math.floor(Math.random() * 9) + 2;
+            op = 'x';
+            currentQuestion.a = num1 * num2;
+        } else { 
+            let type = Math.floor(Math.random() * 3);
+            if(type === 0) { num1 = Math.floor(Math.random()*50)+20; num2 = Math.floor(Math.random()*50)+20; op = '+'; currentQuestion.a = num1+num2; }
+            else if(type === 1) { num1 = Math.floor(Math.random()*15)+5; num2 = Math.floor(Math.random()*15)+5; op = 'x'; currentQuestion.a = num1*num2; }
+            else { num1 = Math.floor(Math.random()*100)+50; num2 = Math.floor(Math.random()*40)+10; op = '-'; currentQuestion.a = num1-num2; }
+        }
+        currentQuestion.q = `${num1} ${op} ${num2} = ?`;
+        document.getElementById('question').innerText = currentQuestion.q;
+        currentInput = "";
+        updateInputDisplay();
+    }
+
+    function updateInputDisplay() {
+        document.getElementById('input-display').innerText = currentInput === "" ? "輸入答案..." : currentInput;
+    }
+
+    function checkAnswer() {
+        if (currentInput === "") return;
+        if (parseInt(currentInput) === currentQuestion.a) {
+            lasers.push({ x: player.x, y: player.y - 20, dy: -15 });
+            generateQuestion();
+        } else {
+            createExplosion(player.x, player.y - 30, '#ff4c4c', 10);
+            bossRage(); // 觸發懲罰
+            currentInput = ""; 
+            updateInputDisplay();
+        }
+    }
+
+    // Boss 懲罰發射 (第一關 1 發，第二關 2 發，第三關 3 發)
+    function bossRage() {
+        let bulletCount = level; // 完美對應關卡數
+        let baseAngle = Math.PI / 2; // 90度，垂直向下
+        let spread = 0.5; // 散開角度
+
+        for(let i=0; i<bulletCount; i++) {
+            let angle = baseAngle;
+            // 根據子彈數量調整發射角度
+            if (bulletCount === 2) {
+                angle = baseAngle + (i === 0 ? -spread/2 : spread/2);
+            } else if (bulletCount === 3) {
+                angle = baseAngle + (i - 1) * spread;
+            }
+
+            let speed = 2.5; // 固定中等速度
+            bullets.push({ 
+                x: boss.x, y: boss.y + 20, 
+                dx: Math.cos(angle) * speed, dy: Math.sin(angle) * speed, 
+                color: '#ff00ff' 
+            });
+        }
+    }
+
+    function gameLoop() {
+        if (state !== 'PLAYING') return;
+        update();
+        draw();
+        animationId = requestAnimationFrame(gameLoop);
+    }
+
+    function update() {
+        stars.forEach(star => {
+            star.y += star.speed;
+            if(star.y > canvas.height) { star.y = 0; star.x = Math.random() * canvas.width; }
+        });
+
+        if (keys['ArrowLeft'] || keys['a']) player.x -= player.speed;
+        if (keys['ArrowRight'] || keys['d']) player.x += player.speed;
+        if (keys['ArrowUp'] || keys['w']) player.y -= player.speed;
+        if (keys['ArrowDown'] || keys['s']) player.y += player.speed;
+        
+        player.x = Math.max(player.size, Math.min(canvas.width - player.size, player.x));
+        player.y = Math.max(canvas.height/2, Math.min(canvas.height - 80, player.y)); 
+
+        boss.x += boss.dx;
+        if (boss.x < boss.size || boss.x > canvas.width - boss.size) boss.dx *= -1;
+        
+        // Boss 普通攻擊 (機率降到極低，只射 1 發)
+        if (Math.random() < 0.005) {
+            bullets.push({ 
+                x: boss.x, y: boss.y + 20, 
+                dx: (Math.random() - 0.5) * 1.0, dy: 1.5, 
+                color: '#ff4c4c' 
+            });
+        }
+
+        for (let i = lasers.length - 1; i >= 0; i--) {
+            let l = lasers[i];
+            l.y += l.dy;
+            if (l.y < 0) { lasers.splice(i, 1); continue; }
+            
+            if (Math.hypot(l.x - boss.x, l.y - boss.y) < boss.size + 5) {
+                createExplosion(boss.x, boss.y, '#66fcf1', 20);
+                boss.hp--;
+                lasers.splice(i, 1);
+                updateHUD();
+                
+                if (boss.hp <= 0) {
+                    levelUp();
+                }
+            }
+        }
+
+        for (let i = bullets.length - 1; i >= 0; i--) {
+            let b = bullets[i];
+            b.x += b.dx; b.y += b.dy;
+            if (b.y > canvas.height || b.x < 0 || b.x > canvas.width) { bullets.splice(i, 1); continue; }
+            
+            if (Math.hypot(b.x - player.x, b.y - player.y) < player.size + 2) {
+                gameOver(false);
+            }
+        }
+
+        for (let i = particles.length - 1; i >= 0; i--) {
+            let p = particles[i];
+            p.x += p.dx; p.y += p.dy; p.life -= 0.05;
+            if (p.life <= 0) particles.splice(i, 1);
+        }
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        ctx.fillStyle = '#ffffff';
+        stars.forEach(s => { ctx.fillRect(s.x, s.y, 2, 2); });
+
+        ctx.fillStyle = '#1f2833';
+        ctx.strokeStyle = '#ff4c4c';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(boss.x, boss.y + 30);
+        ctx.lineTo(boss.x + 50, boss.y - 20);
+        ctx.lineTo(boss.x + 20, boss.y - 10);
+        ctx.lineTo(boss.x - 20, boss.y - 10);
+        ctx.lineTo(boss.x - 50, boss.y - 20);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+
+        ctx.fillStyle = '#1f2833';
+        ctx.strokeStyle = '#66fcf1';
+        ctx.beginPath();
+        ctx.moveTo(player.x, player.y - 20); 
+        ctx.lineTo(player.x + 25, player.y + 15); 
+        ctx.lineTo(player.x, player.y + 5); 
+        ctx.lineTo(player.x - 25, player.y + 15); 
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        
+        ctx.fillStyle = '#f2a900';
+        ctx.beginPath();
+        ctx.arc(player.x, player.y + 10, Math.random()*5+3, 0, Math.PI*2);
+        ctx.fill();
+
+        ctx.fillStyle = '#66fcf1';
+        ctx.shadowBlur = 10; ctx.shadowColor = '#66fcf1';
+        lasers.forEach(l => { ctx.fillRect(l.x - 3, l.y, 6, 20); });
+        ctx.shadowBlur = 0;
+
+        bullets.forEach(b => {
+            ctx.fillStyle = b.color;
+            ctx.beginPath(); ctx.arc(b.x, b.y, 5, 0, Math.PI*2); ctx.fill();
+        });
+
+        particles.forEach(p => {
+            ctx.fillStyle = p.color;
+            ctx.globalAlpha = Math.max(0, p.life);
+            ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI*2); ctx.fill();
+        });
+        ctx.globalAlpha = 1;
+    }
+
+    function createExplosion(x, y, color, count) {
+        for(let i=0; i<count; i++) {
+            let angle = Math.random() * Math.PI * 2;
+            let speed = Math.random() * 3 + 1;
+            particles.push({
+                x: x, y: y,
+                dx: Math.cos(angle)*speed, dy: Math.sin(angle)*speed,
+                life: 1, size: Math.random()*4+2, color: color
+            });
+        }
+    }
+
+    function levelUp() {
+        level++;
+        if (level > 3) { gameOver(true); return; }
+        
+        boss.maxHp = 3;
+        boss.hp = 3;
+        boss.dx = (Math.random()>0.5?1:-1) * 1.5; 
+        bullets = [];
+        updateHUD();
+        generateQuestion();
+    }
+
+    function updateHUD() {
+        document.getElementById('level-display').innerText = `Level: ${Math.min(level, 3)}`;
+        let hpStr = ""; for(let i=0; i<boss.hp; i++) hpStr+="♥";
+        document.getElementById('hp-display').innerText = `Boss HP: ${hpStr}`;
+    }
+
+    function startGame() {
+        document.getElementById('start-screen').classList.add('hidden');
+        resetGameStates();
+        state = 'PLAYING';
+        gameLoop();
+    }
+
+    function resetGameStates() {
+        level = 1;
+        player = { x: 250, y: 550, size: 15, speed: 4 }; 
+        boss = { x: 250, y: 100, size: 40, hp: 3, maxHp: 3, dx: 1.5 }; 
+        bullets = []; lasers = []; particles = [];
+        updateHUD();
+        generateQuestion();
+    }
+
+    function gameOver(isWin) {
+        state = 'GAMEOVER';
+        cancelAnimationFrame(animationId);
+        document.getElementById('game-over-screen').classList.remove('hidden');
+        document.getElementById('end-title').innerText = isWin ? "MISSION ACCOMPLISHED" : "GAME OVER";
+        document.getElementById('end-title').style.color = isWin ? "#66fcf1" : "#ff4c4c";
+        document.getElementById('end-desc').innerText = isWin ? "恭喜你！成功擊潰所有數學敵機！" : "戰機被擊毀了...請重新挑戰！";
+    }
+
+    function resetGame() {
+        document.getElementById('game-over-screen').classList.add('hidden');
+        resetGameStates();
+        state = 'PLAYING';
+        gameLoop();
+    }
+</script>
+
+</body>
+</html>
